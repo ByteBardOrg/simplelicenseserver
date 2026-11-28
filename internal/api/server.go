@@ -483,15 +483,27 @@ func (s *Server) handleUISPA(w http.ResponseWriter, r *http.Request) {
 	}
 
 	relPath := strings.TrimPrefix(cleanPath, "/")
-	fullPath := filepath.Join(s.uiDistDir, filepath.FromSlash(relPath))
-	if !isPathInsideRoot(s.uiDistDir, fullPath) {
+	uiRootAbs, err := filepath.Abs(s.uiDistDir)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "ui asset lookup failed"})
+		return
+	}
+
+	fullPathAbs, err := filepath.Abs(filepath.Join(uiRootAbs, filepath.FromSlash(relPath)))
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid path"})
 		return
 	}
 
-	info, err := os.Stat(fullPath)
+	relToRoot, err := filepath.Rel(uiRootAbs, fullPathAbs)
+	if err != nil || relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(os.PathSeparator)) {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid path"})
+		return
+	}
+
+	info, err := os.Stat(fullPathAbs)
 	if err == nil && !info.IsDir() {
-		s.serveUIFile(w, r, fullPath)
+		s.serveUIFile(w, r, fullPathAbs)
 		return
 	}
 
