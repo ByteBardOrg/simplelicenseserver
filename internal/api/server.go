@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -475,74 +474,41 @@ func (s *Server) handleUISPA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	requested := strings.TrimPrefix(r.URL.Path, "/ui/")
-	cleanPath := path.Clean("/" + requested)
-	if cleanPath == "/" {
-		s.serveUIFile(w, r, filepath.Join(s.uiDistDir, "index.html"))
-		return
-	}
-
-	relPath := strings.TrimPrefix(cleanPath, "/")
-	fullPath := filepath.Join(s.uiDistDir, filepath.FromSlash(relPath))
-	if !isPathInsideRoot(s.uiDistDir, fullPath) {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid path"})
-		return
-	}
-
-	info, err := os.Stat(fullPath)
-	if err == nil && !info.IsDir() {
-		s.serveUIFile(w, r, fullPath)
-		return
-	}
-
-	if errors.Is(err, os.ErrNotExist) || (err == nil && info.IsDir()) {
-		s.serveUIFile(w, r, filepath.Join(s.uiDistDir, "index.html"))
-		return
-	}
-
-	writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "ui asset lookup failed"})
-}
-
-func (s *Server) serveUIFile(w http.ResponseWriter, r *http.Request, fullPath string) {
-	if !isPathInsideRoot(s.uiDistDir, fullPath) {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid path"})
-		return
-	}
-
-	_, err := os.Stat(fullPath)
+	// os.Root confines every file operation below to uiDistDir, including
+	// symlink targets. Unlike a lexical filepath.Abs/Rel check, it cannot be
+	// escaped by a symlink placed inside the dist directory.
+	uiRoot, err := os.OpenRoot(s.uiDistDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeJSON(w, http.StatusNotFound, errorResponse{Error: "ui not found; build frontend assets first"})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "ui asset read failed"})
+		s.logger.Error("open UI dist directory failed", "error", err, "dir", s.uiDistDir)
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "ui asset root unavailable"})
 		return
 	}
+	defer uiRoot.Close()
 
-	http.ServeFile(w, r, fullPath)
-}
-
-func isPathInsideRoot(root, candidate string) bool {
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return false
+	requested := strings.TrimPrefix(r.URL.Path, "/ui/")
+	name := strings.TrimPrefix(path.Clean("/"+requested), "/")
+	if name == "" {
+		name = "index.html"
 	}
 
-	absCandidate, err := filepath.Abs(candidate)
-	if err != nil {
-		return false
+	info, err := uiRoot.Stat(name)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.logger.Warn("UI asset lookup failed", "error", err, "path", name)
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "ui asset lookup failed"})
+		return
+	}
+	if err != nil || info.IsDir() {
+		// SPA fallback: unknown routes and directories serve index.html.
+		name = "index.html"
 	}
 
-	rel, err := filepath.Rel(absRoot, absCandidate)
-	if err != nil {
-		return false
-	}
-
-	if rel == "." {
-		return true
-	}
-
-	return !strings.HasPrefix(rel, "..")
+	// ServeFileFS keeps the old ServeFile behaviour (.. guard, index.html
+	// redirect, ranges, content types) but opens through the confined root.
+	http.ServeFileFS(w, r, uiRoot.FS(), name)
 }
 
 func (s *Server) writeUnexpectedError(w http.ResponseWriter, logMsg string, err error) {
