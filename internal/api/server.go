@@ -542,7 +542,7 @@ func isPathInsideRoot(root, candidate string) bool {
 		return true
 	}
 
-	return !strings.HasPrefix(rel, "..")
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
 func (s *Server) writeUnexpectedError(w http.ResponseWriter, logMsg string, err error) {
