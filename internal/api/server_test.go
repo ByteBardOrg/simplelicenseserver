@@ -53,6 +53,22 @@ type stubService struct {
 	updateLicenseFn            func(ctx context.Context, licenseKey string, params storage.UpdateLicenseParams) (storage.UpdatedLicense, error)
 	removeActivationFn         func(ctx context.Context, licenseKey string, activationID int64) (storage.RemovedActivation, error)
 	rotateWebhookSecretFn      func(ctx context.Context, id int64) (string, error)
+	importLicensesFn           func(ctx context.Context, params storage.ImportLicensesParams) (storage.ImportLicensesResult, error)
+	exportLicensesFn           func(ctx context.Context) ([]storage.ExportedLicense, error)
+}
+
+func (s stubService) ImportLicenses(ctx context.Context, params storage.ImportLicensesParams) (storage.ImportLicensesResult, error) {
+	if s.importLicensesFn != nil {
+		return s.importLicensesFn(ctx, params)
+	}
+	return storage.ImportLicensesResult{Imported: len(params.Licenses)}, nil
+}
+
+func (s stubService) ExportLicenses(ctx context.Context) ([]storage.ExportedLicense, error) {
+	if s.exportLicensesFn != nil {
+		return s.exportLicensesFn(ctx)
+	}
+	return []storage.ExportedLicense{}, nil
 }
 
 func (s stubService) RotateWebhookSecret(ctx context.Context, id int64) (string, error) {

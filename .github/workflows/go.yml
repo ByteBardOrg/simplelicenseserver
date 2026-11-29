@@ -37,4 +37,4 @@ jobs:
         env:
           RUN_INTEGRATION_TESTS: "1"
           INTEGRATION_DATABASE_URL: postgres://postgres:postgres@localhost:5432/simple_license_test?sslmode=disable
-        run: go test -v ./internal/api -run TestIntegrationLicenseLifecycleFlow
+        run: go test -v ./internal/api -run TestIntegration

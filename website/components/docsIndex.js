@@ -70,6 +70,13 @@ export const docsIndex = [
     keywords: ["stripe", "example", "vercel", "webhook", "checkout", "generate"]
   },
   {
+    href: "/docs/guides/importing-licenses/",
+    title: "Importing Licenses",
+    summary: "Move licenses in from LemonSqueezy or another server without changing customers' keys.",
+    icon: "bx-import",
+    keywords: ["import", "export", "migrate", "migration", "lemonsqueezy", "lemon squeezy", "csv", "fingerprint", "switch provider"]
+  },
+  {
     href: "/docs/api/",
     title: "License API",
     summary: "License lifecycle endpoints with request/response examples.",
@@ -208,6 +215,20 @@ export const docsIndex = [
     summary: "Change seats or expiry, or revoke and restore a license.",
     icon: "bx-edit",
     keywords: ["management api", "licenses", "renew", "extend", "restore", "seats", "expiry"]
+  },
+  {
+    href: "/docs/api/management-licenses-export/",
+    title: "GET /management/licenses/export",
+    summary: "Download every license and its devices as one JSON file.",
+    icon: "bx-download",
+    keywords: ["management api", "licenses", "export", "backup", "migrate", "download"]
+  },
+  {
+    href: "/docs/api/management-licenses-import/",
+    title: "POST /management/licenses/import",
+    summary: "Create licenses with existing keys from another server or provider.",
+    icon: "bx-upload",
+    keywords: ["management api", "licenses", "import", "migrate", "migration", "lemonsqueezy", "lemon squeezy", "csv"]
   },
   {
     href: "/docs/api/management-licenses-remove-activation/",

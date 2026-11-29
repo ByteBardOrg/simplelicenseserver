@@ -18,6 +18,8 @@ License API:
 Management API:
 
 - `GET /management/licenses`
+- `GET /management/licenses/export`
+- `POST /management/licenses/import` (`?dry_run=true` to check without writing)
 - `GET /management/licenses/{id}`
 - `PATCH /management/licenses/{id}`
 - `DELETE /management/licenses/{id}/activations/{activationID}`
@@ -42,6 +44,36 @@ Management API:
 - `GET /management/offline/public-keys`
 
 `POST /api/v1/generate` supports idempotency via the `Idempotency-Key` request header.
+
+### Importing and exporting licenses
+
+`GET /management/licenses/export` downloads every license with its active devices as one JSON file. `POST /management/licenses/import` takes the same file, so licenses can move between servers or come in from another provider:
+
+```json
+{
+  "licenses": [
+    {
+      "license_key": "38B1460A-5104-4067-A91D-77B872934D51",
+      "slug": "pro",
+      "max_activations": 3,
+      "expires_at": null,
+      "created_at": "2024-05-03T12:44:12Z",
+      "metadata": { "email": "jane@example.com", "order_id": "1234567" },
+      "activations": [{ "fingerprint": "device-id" }]
+    }
+  ]
+}
+```
+
+Only `license_key` and `slug` are required. Keys are stored exactly as given, so customers keep their existing keys. `max_activations` and `attributes` default to the slug's; a missing `expires_at` means the license never expires; `status: "revoked"` imports a revoked license. Listed `activations` are imported as active devices.
+
+- The slug must already exist.
+- Keys that already exist are skipped and listed, so re-running an import is safe.
+- If any license is invalid, nothing is imported, and the response (422) lists every problem with its index in the file.
+- At most 10,000 licenses per request; split larger files.
+- Imports send no webhooks.
+
+The management UI's Import button also accepts a CSV such as a LemonSqueezy license key export. `key`, `activation_limit`, `created_at`, `expires_at` and `status` map onto the license (LemonSqueezy's `disabled` becomes revoked). A `fingerprints` column lists already-activated devices, several separated by `;`. Every other column, such as `email` or `order_id`, is saved as metadata. You choose the slug in the UI.
 
 ## Local development
 

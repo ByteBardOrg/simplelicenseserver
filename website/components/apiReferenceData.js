@@ -30,6 +30,8 @@ export const apiEndpointGroups = {
       "management-licenses-get",
       "management-licenses-update",
       "management-licenses-remove-activation",
+      "management-licenses-export",
+      "management-licenses-import",
       "management-slugs-list",
       "management-slugs-create",
       "management-slugs-get",
@@ -835,6 +837,136 @@ export const apiEndpoints = {
       { status: 500, reason: "Unexpected server or storage error." }
     ]
   },
+  "management-licenses-export": {
+    key: "management-licenses-export",
+    group: "management",
+    label: "GET /management/licenses/export",
+    method: "GET",
+    path: "/management/licenses/export",
+    title: "Export Licenses",
+    summary: "Download every license, with its active devices, as one JSON file in the import format.",
+    details: [
+      "Requires management API key auth.",
+      "Returns all licenses, oldest first, read from one consistent snapshot. There are no filters or pages.",
+      "Each license lists its active devices under activations; deactivated devices are not included.",
+      "status is the stored status: inactive, active or revoked. Expiry is carried by expires_at.",
+      "The response is sent as an attachment named licenses-<timestamp>.json.",
+      "The file contains every license key. Treat it like a database backup.",
+      "The file can be sent unchanged to POST /management/licenses/import on another server. Slugs are not exported, so create them there first."
+    ],
+    curl: `curl -sS http://localhost:8080/management/licenses/export \\
+  -H "Authorization: Bearer <management_key>" \\
+  -o licenses.json`,
+    requestBody: `{} (no request body)`,
+    responseBody: `{
+  "format": "simple-license-server/licenses",
+  "version": 1,
+  "exported_at": "2026-11-30T12:00:00Z",
+  "licenses": [
+    {
+      "license_key": "XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX",
+      "slug": "pro-yearly",
+      "status": "active",
+      "max_activations": 3,
+      "expires_at": "2027-10-20T12:00:00Z",
+      "created_at": "2026-04-20T12:00:00Z",
+      "activated_at": "2026-04-21T09:30:00Z",
+      "revoked_at": null,
+      "metadata": { "email": "user@example.com" },
+      "attributes": { "plan": "pro" },
+      "activations": [
+        {
+          "fingerprint": "sha256:9f86d081884c7d65",
+          "metadata": { "name": "Work laptop" },
+          "activated_at": "2026-04-21T09:30:00Z",
+          "last_validated_at": "2026-04-21T10:45:00Z"
+        }
+      ]
+    }
+  ]
+}`,
+    responseFields: [
+      { name: "format", type: "string", description: "Always simple-license-server/licenses." },
+      { name: "version", type: "number", description: "Format version, currently 1." },
+      { name: "licenses[]", type: "array", description: "Every license; fields are described under POST /management/licenses/import." }
+    ],
+    errorCodes: [
+      { status: 401, reason: "Missing or invalid management API key." },
+      { status: 500, reason: "Unexpected server or storage error." }
+    ]
+  },
+  "management-licenses-import": {
+    key: "management-licenses-import",
+    group: "management",
+    label: "POST /management/licenses/import",
+    method: "POST",
+    path: "/management/licenses/import",
+    title: "Import Licenses",
+    summary: "Create licenses with keys issued elsewhere, so customers keep the keys they already have.",
+    details: [
+      "Requires management API key auth.",
+      "The body is the export format; format, version and exported_at are optional. Only license_key and slug are required per license.",
+      "Keys are stored exactly as given (surrounding whitespace trimmed) and may be in any format, up to 128 characters without spaces.",
+      "The slug must already exist. max_activations and attributes default to the slug's; a missing expires_at means the license never expires.",
+      "status: revoked imports a revoked license. Otherwise the status follows from the activations: active with devices, inactive without.",
+      "Each entry in activations becomes an active device. Its fingerprint must be exactly what your app sends to /api/v1/validate.",
+      "Keys that already exist are skipped and listed, so re-running an import is safe.",
+      "All or nothing: if any license is invalid, nothing is imported and the 422 response lists every problem with its index in licenses.",
+      "Add ?dry_run=true to run every check without writing anything.",
+      "At most 10,000 licenses and 32 MB per request; split larger files.",
+      "Imports send no webhooks, so receivers such as key-delivery emails do not fire for licenses that were already sold."
+    ],
+    curl: `curl -sS -X POST "http://localhost:8080/management/licenses/import?dry_run=true" \\
+  -H "Authorization: Bearer <management_key>" \\
+  -H "Content-Type: application/json" \\
+  --data-binary @licenses.json`,
+    requestBody: `{
+  "licenses": [
+    {
+      "license_key": "38B1460A-5104-4067-A91D-77B872934D51",
+      "slug": "pro-yearly",
+      "max_activations": 3,
+      "expires_at": null,
+      "created_at": "2024-05-03T12:44:12Z",
+      "metadata": { "email": "user@example.com", "order_id": "1234567" },
+      "activations": [{ "fingerprint": "a1b2c3d4e5f6" }]
+    },
+    { "license_key": "OLD-KEY-0002", "slug": "pro-yearly", "status": "revoked" }
+  ]
+}`,
+    responseBody: `{
+  "dry_run": true,
+  "total": 2,
+  "imported": 1,
+  "skipped": 1,
+  "skipped_licenses": [
+    { "index": 1, "license_key": "OLD-KEY-0002", "message": "license key already exists" }
+  ],
+  "error_count": 0,
+  "errors": []
+}`,
+    responseFields: [
+      { name: "licenses", type: "array (required)", description: "The licenses to import. Each one has the fields below." },
+      { name: "license_key", type: "string (required)", description: "The key customers already have." },
+      { name: "slug", type: "string (required)", description: "An existing, non-archived slug." },
+      { name: "status", type: "string (optional)", description: "inactive, active, expired or revoked. Only revoked changes anything." },
+      { name: "max_activations", type: "number (optional)", description: "Seat limit, at least 1. Defaults to the slug's." },
+      { name: "expires_at", type: "string | null (optional)", description: "RFC3339 expiry; null or missing means never." },
+      { name: "created_at, activated_at, revoked_at", type: "string (optional)", description: "RFC3339 history to keep. revoked_at needs status revoked." },
+      { name: "metadata", type: "object (optional)", description: "Stored with the license, e.g. email or order id." },
+      { name: "attributes", type: "object (optional)", description: "Returned to apps. Defaults to a snapshot of the slug's attributes." },
+      { name: "activations", type: "array (optional)", description: "Devices to keep activated: fingerprint (required), metadata, activated_at, last_validated_at." },
+      { name: "imported", type: "number", description: "Licenses created, or that would be created on a dry run." },
+      { name: "skipped / skipped_licenses", type: "number / array", description: "Licenses whose key already exists; the list holds at most 100." },
+      { name: "error_count / errors", type: "number / array", description: "Problems that stopped the import; the list holds at most 100, each with index, license_key and message." }
+    ],
+    errorCodes: [
+      { status: 400, reason: "Body is not valid JSON, has unknown fields, has no licenses or more than 10,000, or has a wrong format/version." },
+      { status: 401, reason: "Missing or invalid management API key." },
+      { status: 422, reason: "One or more licenses are invalid or use an unknown slug. Nothing was imported; see errors." },
+      { status: 500, reason: "Unexpected server or storage error." }
+    ]
+  },
   "management-licenses-remove-activation": {
     key: "management-licenses-remove-activation",
     group: "management",
@@ -1529,6 +1661,8 @@ export const apiEndpointOrder = [
   "management-licenses-get",
   "management-licenses-update",
   "management-licenses-remove-activation",
+  "management-licenses-export",
+  "management-licenses-import",
   "management-slugs-list",
   "management-slugs-create",
   "management-slugs-get",
