@@ -65,15 +65,15 @@ Management API:
 }
 ```
 
-Only `license_key` and `slug` are required. Keys are stored exactly as given, so customers keep their existing keys. `max_activations` and `attributes` default to the slug's; a missing `expires_at` means the license never expires; `status: "revoked"` imports a revoked license. Listed `activations` are imported as active devices.
+Only `license_key` and `slug` are required. Keys are stored exactly as given, so customers keep their existing keys. `max_activations` and `attributes` default to the slug's; a missing `expires_at` means the license never expires. `status` may be `inactive`, `active`, `expired` or `revoked`: `revoked` imports a revoked license, `expired` requires an `expires_at` in the past, and the others take their status from the devices (active with devices, inactive without). Any other value rejects that license. Listed `activations` are imported as active devices. Numbers in metadata and attributes are kept exactly, including integers too large for a float.
 
 - The slug must already exist.
 - Keys that already exist are skipped and listed, so re-running an import is safe.
-- If any license is invalid, nothing is imported, and the response (422) lists every problem with its index in the file.
-- At most 10,000 licenses per request; split larger files.
+- If any license is invalid, nothing is imported, and the response (422) lists up to 100 problems with their index in the file; `error_count` gives the total.
+- At most 10,000 licenses and 32 MB per request. The management UI splits larger files, such as a big export, into parts automatically. With the API, send larger files as several valid import documents; since existing keys are skipped, sending the parts one after another is safe.
 - Imports send no webhooks.
 
-The management UI's Import button also accepts a CSV such as a LemonSqueezy license key export. `key`, `activation_limit`, `created_at`, `expires_at` and `status` map onto the license (LemonSqueezy's `disabled` becomes revoked). A `fingerprints` column lists already-activated devices, several separated by `;`. Every other column, such as `email` or `order_id`, is saved as metadata. You choose the slug in the UI.
+The management UI's Import button also accepts a CSV such as a LemonSqueezy license key export. `key`, `activation_limit`, `created_at`, `expires_at` and `status` map onto the license (LemonSqueezy's `disabled` becomes revoked). A `fingerprints` column lists already-activated devices, several separated by `;`. Every other column, such as `email` or `order_id`, is saved as metadata. You choose the slug in the UI. `activation_limit` must be a whole number of at least 1, or blank to use the slug's seat count; other values are reported with their line in the file.
 
 ## Local development
 

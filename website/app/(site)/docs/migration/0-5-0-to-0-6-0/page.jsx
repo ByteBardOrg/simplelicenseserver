@@ -36,7 +36,8 @@ export default function Migration050To060Page() {
           </li>
           <li>
             The management UI has <strong>Import</strong> and <strong>Export</strong> buttons on the Licenses page. Import
-            also accepts a CSV, such as a LemonSqueezy license key export.
+            also accepts a CSV, such as a LemonSqueezy license key export, and sends files over the per-request
+            limits (10,000 licenses or 32 MB) in parts automatically.
           </li>
           <li>
             Imports send no webhooks, so receivers such as key-delivery emails don&apos;t fire for licenses that were

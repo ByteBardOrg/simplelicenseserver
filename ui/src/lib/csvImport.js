@@ -25,11 +25,16 @@ const columnAliases = {
 }
 
 // RFC 4180: quoted fields may hold commas, newlines and "" for a literal quote.
+// Each returned row carries .line, the file line it starts on, so problems can point at the right place
+// even when values span several lines or blank lines are skipped.
 export const parseCSV = (text) => {
   const rows = []
   let row = []
   let field = ''
   let quoted = false
+  let line = 1
+  let rowLine = 1
+  let quoteLine = 1
   const input = text.replace(/^﻿/, '')
 
   for (let i = 0; i < input.length; i++) {
@@ -41,25 +46,35 @@ export const parseCSV = (text) => {
       } else if (ch === '"') {
         quoted = false
       } else {
+        if (ch === '\n' || (ch === '\r' && input[i + 1] !== '\n')) line++
         field += ch
       }
     } else if (ch === '"') {
       quoted = true
+      quoteLine = line
     } else if (ch === ',') {
       row.push(field)
       field = ''
     } else if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && input[i + 1] === '\n') i++
       row.push(field)
+      row.line = rowLine
       rows.push(row)
       row = []
       field = ''
+      line++
+      rowLine = line
     } else {
       field += ch
     }
   }
+  if (quoted) {
+    // An opening quote that never closes would otherwise swallow every following row into one cell.
+    throw new Error(`The CSV has a quoted value starting on line ${quoteLine} that never ends: check for a missing closing quote (").`)
+  }
   if (field !== '' || row.length > 0) {
     row.push(field)
+    row.line = rowLine
     rows.push(row)
   }
 
@@ -74,8 +89,8 @@ const toTimestamp = (raw) => {
   const value = raw.trim()
   if (!value) return null
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(value)) return value
-  const naive = value.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(:\d{2})?)(\.\d+)?$/)
-  if (naive) return `${naive[1]}T${naive[2]}${naive[3] ? '' : ':00'}Z`
+  const naive = value.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(:\d{2}(\.\d+)?)?$/)
+  if (naive) return `${naive[1]}T${naive[2]}${naive[3] || ':00'}Z`
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return `${value}T00:00:00Z`
   const parsed = new Date(value)
   return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString().replace('.000Z', 'Z')
@@ -96,8 +111,9 @@ export const describeCSV = (text) => {
   }
 }
 
-export const csvToImportDocument = ({ rows, headers }, defaultSlug) => ({
-  licenses: rows.map((cells) => {
+export const csvToImportDocument = ({ rows, headers }, defaultSlug) => {
+  const problems = []
+  const licenses = rows.map((cells) => {
     const license = { license_key: '', slug: defaultSlug, metadata: {} }
     headers.forEach((header, idx) => {
       const raw = (cells[idx] ?? '').trim()
@@ -109,9 +125,12 @@ export const csvToImportDocument = ({ rows, headers }, defaultSlug) => ({
           license[field] = raw
           break
         case 'max_activations': {
-          // Non-numbers are passed through so the server reports them against the row.
-          const n = Number(raw)
-          license.max_activations = Number.isInteger(n) ? n : raw
+          // Blank cells are skipped above, so the slug's seat count applies to them.
+          if (!/^\d+$/.test(raw) || Number(raw) < 1) {
+            problems.push(`Line ${cells.line}: ${header} "${raw}" must be a whole number of at least 1, or blank to use the slug's seat count.`)
+            break
+          }
+          license.max_activations = Number(raw)
           break
         }
         case 'created_at':
@@ -133,5 +152,12 @@ export const csvToImportDocument = ({ rows, headers }, defaultSlug) => ({
       }
     })
     return license
-  }),
-})
+  })
+
+  if (problems.length > 0) {
+    const shown = problems.slice(0, 5).join(' ')
+    const more = problems.length > 5 ? ` …and ${problems.length - 5} more.` : ''
+    throw new Error(`${shown}${more}`)
+  }
+  return { licenses }
+}

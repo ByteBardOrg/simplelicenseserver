@@ -357,3 +357,129 @@ func TestExportRouteIsNotTreatedAsLicenseID(t *testing.T) {
 		t.Fatalf("expected empty export, got %d body=%s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestImportLicensesKeepsLargeIntegersExact(t *testing.T) {
+	var got storage.ImportLicensesParams
+	handler := newTestServer(stubService{
+		importLicensesFn: func(ctx context.Context, params storage.ImportLicensesParams) (storage.ImportLicensesResult, error) {
+			got = params
+			return storage.ImportLicensesResult{Imported: len(params.Licenses)}, nil
+		},
+	})
+
+	// 2^53 + 1 cannot be represented as a float64.
+	rr := doImport(t, handler, "", `{"licenses": [{
+		"license_key": "BIG-INT", "slug": "pro",
+		"metadata": {"order_id": 9007199254740993, "nested": {"ids": [9007199254740995]}},
+		"attributes": {"seats": 9007199254740997},
+		"activations": [{"fingerprint": "fp", "metadata": {"n": 9007199254740999}}]
+	}]}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", rr.Code, rr.Body.String())
+	}
+
+	license := got.Licenses[0]
+	encoded, err := json.Marshal([]any{license.Metadata, license.Attributes, license.Activations[0].Metadata})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	want := `[{"nested":{"ids":[9007199254740995]},"order_id":9007199254740993},{"seats":9007199254740997},{"n":9007199254740999}]`
+	if string(encoded) != want {
+		t.Fatalf("numbers were not kept exactly:\n got %s\nwant %s", encoded, want)
+	}
+}
+
+func TestExportLicensesKeepsLargeIntegersExact(t *testing.T) {
+	handler := newTestServer(stubService{
+		exportLicensesFn: func(ctx context.Context) ([]storage.ExportedLicense, error) {
+			return []storage.ExportedLicense{{
+				Key: "BIG-INT", Slug: "pro", Status: "inactive", MaxActivations: 1,
+				Metadata:    map[string]any{"order_id": json.Number("9007199254740993")},
+				Attributes:  map[string]any{},
+				Activations: []storage.ExportedActivation{},
+			}}, nil
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/management/licenses/export", nil)
+	req.Header.Set("Authorization", "Bearer "+testManagementKey)
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if !strings.Contains(rr.Body.String(), `"order_id":9007199254740993`) {
+		t.Fatalf("expected the exact integer in the export, got %s", rr.Body.String())
+	}
+}
+
+func TestImportLicensesExpiredStatusNeedsPastExpiry(t *testing.T) {
+	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	cases := map[string]struct {
+		record string
+		ok     bool
+	}{
+		"expired without expires_at": {record: `{"license_key": "K", "slug": "pro", "status": "expired"}`},
+		"expired in the future":      {record: `{"license_key": "K", "slug": "pro", "status": "expired", "expires_at": "` + future + `"}`},
+		"expired in the past":        {record: `{"license_key": "K", "slug": "pro", "status": "expired", "expires_at": "` + past + `"}`, ok: true},
+		"active without expiry":      {record: `{"license_key": "K", "slug": "pro", "status": "active"}`, ok: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			rr := doImport(t, newTestServer(stubService{}), "", `{"licenses": [`+tc.record+`]}`)
+			if tc.ok && rr.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d body=%s", rr.Code, rr.Body.String())
+			}
+			if !tc.ok && (rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), "expires_at must be set to a time in the past")) {
+				t.Fatalf("expected 422 about expires_at, got %d body=%s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+}
+
+func TestImportLicensesDryRunQueryIsStrict(t *testing.T) {
+	body := `{"licenses": [{"license_key": "K", "slug": "pro"}]}`
+	for _, query := range []string{"?dry_run=%zz", "?dry_run=true&x=%zz", "?dry_run=true&dry_run=false", "?dry_run="} {
+		t.Run(query, func(t *testing.T) {
+			called := false
+			handler := newTestServer(stubService{
+				importLicensesFn: func(ctx context.Context, params storage.ImportLicensesParams) (storage.ImportLicensesResult, error) {
+					called = true
+					return storage.ImportLicensesResult{}, nil
+				},
+			})
+			rr := doImport(t, handler, query, body)
+			if rr.Code != http.StatusBadRequest || called {
+				t.Fatalf("expected 400 without touching storage, got %d (called=%v) body=%s", rr.Code, called, rr.Body.String())
+			}
+		})
+	}
+
+	for query, wantDryRun := range map[string]bool{"": false, "?dry_run=true": true, "?dry_run=1": true, "?dry_run=false": false} {
+		var got *storage.ImportLicensesParams
+		handler := newTestServer(stubService{
+			importLicensesFn: func(ctx context.Context, params storage.ImportLicensesParams) (storage.ImportLicensesResult, error) {
+				got = &params
+				return storage.ImportLicensesResult{Imported: 1}, nil
+			},
+		})
+		if rr := doImport(t, handler, query, body); rr.Code != http.StatusOK || got == nil || got.DryRun != wantDryRun {
+			t.Fatalf("query %q: expected dry run %v, got code %d params %+v", query, wantDryRun, rr.Code, got)
+		}
+	}
+}
+
+func TestImportLicensesRejectsNULCharacters(t *testing.T) {
+	cases := map[string]string{
+		"fingerprint":         `{"license_key": "K", "slug": "pro", "activations": [{"fingerprint": "fp\u0000x"}]}`,
+		"metadata value":      `{"license_key": "K", "slug": "pro", "metadata": {"note": "a\u0000b"}}`,
+		"nested metadata key": `{"license_key": "K", "slug": "pro", "metadata": {"a": {"b\u0000": 1}}}`,
+		"attributes array":    `{"license_key": "K", "slug": "pro", "attributes": {"list": ["ok", "x\u0000"]}}`,
+		"activation metadata": `{"license_key": "K", "slug": "pro", "activations": [{"fingerprint": "fp", "metadata": {"n": "\u0000"}}]}`,
+	}
+	for name, record := range cases {
+		t.Run(name, func(t *testing.T) {
+			rr := doImport(t, newTestServer(stubService{}), "?dry_run=true", `{"licenses": [`+record+`]}`)
+			if rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), "NUL") {
+				t.Fatalf("expected 422 about NUL, got %d body=%s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+}

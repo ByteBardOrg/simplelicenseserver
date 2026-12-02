@@ -852,7 +852,8 @@ export const apiEndpoints = {
       "status is the stored status: inactive, active or revoked. Expiry is carried by expires_at.",
       "The response is sent as an attachment named licenses-<timestamp>.json.",
       "The file contains every license key. Treat it like a database backup.",
-      "The file can be sent unchanged to POST /management/licenses/import on another server. Slugs are not exported, so create them there first."
+      "The file uses the import format of POST /management/licenses/import. Slugs are not exported, so create them on the destination server first.",
+      "Import takes at most 10,000 licenses and 32 MB per request. The management UI splits a larger export into parts automatically; with the API, split it into several valid import documents. Creating the destination slugs does not change these limits."
     ],
     curl: `curl -sS http://localhost:8080/management/licenses/export \\
   -H "Authorization: Bearer <management_key>" \\
@@ -908,12 +909,13 @@ export const apiEndpoints = {
       "The body is the export format; format, version and exported_at are optional. Only license_key and slug are required per license.",
       "Keys are stored exactly as given (surrounding whitespace trimmed) and may be in any format, up to 128 characters without spaces.",
       "The slug must already exist. max_activations and attributes default to the slug's; a missing expires_at means the license never expires.",
-      "status: revoked imports a revoked license. Otherwise the status follows from the activations: active with devices, inactive without.",
+      "status accepts inactive, active, expired and revoked; any other value rejects that license. revoked imports a revoked license. The others follow the activations: active with devices, inactive without. expired also requires an expires_at in the past.",
+      "Numbers in metadata and attributes are stored exactly as sent, including integers beyond 2^53.",
       "Each entry in activations becomes an active device. Its fingerprint must be exactly what your app sends to /api/v1/validate.",
       "Keys that already exist are skipped and listed, so re-running an import is safe.",
-      "All or nothing: if any license is invalid, nothing is imported and the 422 response lists every problem with its index in licenses.",
+      "All or nothing: if any license is invalid, nothing is imported and the 422 response lists up to 100 problems with their index in licenses; error_count gives the total.",
       "Add ?dry_run=true to run every check without writing anything.",
-      "At most 10,000 licenses and 32 MB per request; split larger files.",
+      "At most 10,000 licenses and 32 MB per request. Split larger files into several valid import documents; the management UI does this automatically.",
       "Imports send no webhooks, so receivers such as key-delivery emails do not fire for licenses that were already sold."
     ],
     curl: `curl -sS -X POST "http://localhost:8080/management/licenses/import?dry_run=true" \\
@@ -949,7 +951,7 @@ export const apiEndpoints = {
       { name: "licenses", type: "array (required)", description: "The licenses to import. Each one has the fields below." },
       { name: "license_key", type: "string (required)", description: "The key customers already have." },
       { name: "slug", type: "string (required)", description: "An existing, non-archived slug." },
-      { name: "status", type: "string (optional)", description: "inactive, active, expired or revoked. Only revoked changes anything." },
+      { name: "status", type: "string (optional)", description: "inactive, active, expired or revoked. revoked imports revoked; expired needs a past expires_at; others follow the devices." },
       { name: "max_activations", type: "number (optional)", description: "Seat limit, at least 1. Defaults to the slug's." },
       { name: "expires_at", type: "string | null (optional)", description: "RFC3339 expiry; null or missing means never." },
       { name: "created_at, activated_at, revoked_at", type: "string (optional)", description: "RFC3339 history to keep. revoked_at needs status revoked." },

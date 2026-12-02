@@ -184,12 +184,41 @@ func TestIntegrationLicenseImportExport(t *testing.T) {
 		t.Fatalf("exported revoked license wrong: %+v", r)
 	}
 
+	// Large integers survive Postgres and the export exactly, and a seat without an activated_at gets the
+	// same time as the license's activated_at.
+	bigKey := "LS-" + suffix + "-BIGINT"
+	bigRes := doJSONRequest(t, handler, http.MethodPost, "/management/licenses/import", json.RawMessage(`{"licenses": [{
+		"license_key": "`+bigKey+`", "slug": "`+slugName+`",
+		"metadata": {"order_id": 9007199254740993},
+		"activations": [{"fingerprint": "big-fp"}]
+	}]}`), auth)
+	if bigRes.Code != http.StatusOK {
+		t.Fatalf("big int import: %d %s", bigRes.Code, bigRes.Body.String())
+	}
+	bigExport := doJSONRequest(t, handler, http.MethodGet, "/management/licenses/export", nil, auth)
+	if !strings.Contains(bigExport.Body.String(), `"order_id":9007199254740993`) {
+		t.Fatalf("expected the exact order_id in the export")
+	}
+	var bigDoc licenseTransferDocument
+	if err := json.Unmarshal(bigExport.Body.Bytes(), &bigDoc); err != nil {
+		t.Fatalf("decode export: %v", err)
+	}
+	for _, record := range bigDoc.Licenses {
+		if record.LicenseKey != bigKey {
+			continue
+		}
+		if record.ActivatedAt == nil || len(record.Activations) != 1 || record.Activations[0].ActivatedAt == nil ||
+			*record.ActivatedAt != *record.Activations[0].ActivatedAt {
+			t.Fatalf("license activated_at and its seat's time differ: %+v", record)
+		}
+	}
+
 	// The export is a valid import: into this server, every key already exists. Only this test's
 	// licenses are sent, since a shared database may hold more than one import's worth.
 	ours := doc
 	ours.Licenses = nil
 	for _, record := range doc.Licenses {
-		if strings.Contains(record.LicenseKey, suffix) {
+		if strings.Contains(record.LicenseKey, suffix) && record.LicenseKey != bigKey {
 			ours.Licenses = append(ours.Licenses, record)
 		}
 	}

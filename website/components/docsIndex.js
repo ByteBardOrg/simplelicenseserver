@@ -226,7 +226,7 @@ export const docsIndex = [
   {
     href: "/docs/api/management-licenses-export/",
     title: "GET /management/licenses/export",
-    summary: "Download every license and its devices as one JSON file.",
+    summary: "Download every license and its active devices as one JSON file.",
     icon: "bx-download",
     keywords: ["management api", "licenses", "export", "backup", "migrate", "download"]
   },

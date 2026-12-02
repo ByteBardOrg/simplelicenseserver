@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -39,6 +40,9 @@ type ImportLicense struct {
 	// Attributes nil means a snapshot of the slug's attributes, as for generated licenses.
 	Attributes  map[string]any
 	Activations []ImportActivation
+
+	// importedAt is the import's single "now", set by resolveImportTimes; it fills revoked_at when omitted.
+	importedAt *time.Time
 }
 
 type ImportLicensesParams struct {
@@ -141,12 +145,14 @@ func (s *Store) ImportLicenses(ctx context.Context, params ImportLicensesParams)
 		return result, nil
 	}
 
-	licenseIDs, err := insertImportedLicenses(ctx, tx, params.Licenses, toInsert, slugs)
+	licenses := resolveImportTimes(params.Licenses, toInsert, time.Now().UTC())
+
+	licenseIDs, err := insertImportedLicenses(ctx, tx, licenses, toInsert, slugs)
 	if err != nil {
 		return ImportLicensesResult{}, err
 	}
 
-	if err := insertImportedActivations(ctx, tx, params.Licenses, toInsert, licenseIDs); err != nil {
+	if err := insertImportedActivations(ctx, tx, licenses, toInsert, licenseIDs); err != nil {
 		return ImportLicensesResult{}, err
 	}
 
@@ -200,7 +206,7 @@ func loadImportSlugs(ctx context.Context, tx pgx.Tx, licenses []ImportLicense) (
 		}
 		slug.Attributes = map[string]any{}
 		if len(attributes) > 0 {
-			if err := json.Unmarshal(attributes, &slug.Attributes); err != nil {
+			if slug.Attributes, err = decodeJSONObject(attributes); err != nil {
 				return nil, fmt.Errorf("decode slug attributes: %w", err)
 			}
 		}
@@ -274,10 +280,9 @@ func insertImportedLicenses(ctx context.Context, tx pgx.Tx, licenses []ImportLic
 		var revokedAt *time.Time
 		if license.Revoked {
 			status = string(licensedomain.StatusRevoked)
-			now := time.Now().UTC()
-			revokedAt = &now
-			if license.RevokedAt != nil {
-				revokedAt = license.RevokedAt
+			revokedAt = license.RevokedAt
+			if revokedAt == nil {
+				revokedAt = license.importedAt
 			}
 		}
 
@@ -310,7 +315,30 @@ func insertImportedLicenses(ctx context.Context, tx pgx.Tx, licenses []ImportLic
 	return ids, nil
 }
 
-// importActivatedAt is the given first-activation time, or else the earliest imported seat's.
+// resolveImportTimes returns a copy of licenses in which every omitted seat activation time, for the
+// licenses about to be inserted, is set to now. Each seat's time is decided once, so the seat row and the
+// license's activated_at (the earliest seat) always agree. Explicit times are kept as given.
+func resolveImportTimes(licenses []ImportLicense, toInsert []int, now time.Time) []ImportLicense {
+	out := make([]ImportLicense, len(licenses))
+	copy(out, licenses)
+	for _, idx := range toInsert {
+		license := out[idx]
+		license.importedAt = &now
+		activations := make([]ImportActivation, len(license.Activations))
+		for i, activation := range license.Activations {
+			if activation.ActivatedAt == nil {
+				activation.ActivatedAt = &now
+			}
+			activations[i] = activation
+		}
+		license.Activations = activations
+		out[idx] = license
+	}
+	return out
+}
+
+// importActivatedAt is the given first-activation time, or else the earliest seat's. It expects seat times
+// already resolved by resolveImportTimes.
 func importActivatedAt(license ImportLicense) *time.Time {
 	if license.ActivatedAt != nil {
 		return license.ActivatedAt
@@ -322,11 +350,6 @@ func importActivatedAt(license ImportLicense) *time.Time {
 			earliest = activation.ActivatedAt
 		}
 	}
-	if earliest == nil && len(license.Activations) > 0 {
-		now := time.Now().UTC()
-		earliest = &now
-	}
-
 	return earliest
 }
 
@@ -464,12 +487,16 @@ func utcTimePtr(value sql.NullTime) *time.Time {
 	return &v
 }
 
+// decodeJSONObject decodes a stored JSON object with numbers as json.Number, so integers beyond 2^53
+// (such as order IDs in metadata) are exported and copied exactly rather than rounded through float64.
 func decodeJSONObject(raw []byte) (map[string]any, error) {
 	out := map[string]any{}
 	if len(raw) == 0 {
 		return out, nil
 	}
-	if err := json.Unmarshal(raw, &out); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&out); err != nil {
 		return nil, err
 	}
 	if out == nil {

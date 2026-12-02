@@ -4,6 +4,7 @@ import { CircleCheck, FileUp, TriangleAlert } from 'lucide-vue-next'
 import UiDrawer from '@/components/UiDrawer.vue'
 import { licensesAPI, slugAPI } from '@/stores/api'
 import { csvToImportDocument, describeCSV } from '@/lib/csvImport'
+import { runImport as sendInParts, splitImportDocument } from '@/lib/importBatches'
 import { notifyLicensesChanged } from '@/lib/ui'
 import { errorMessage } from '@/lib/format'
 
@@ -15,18 +16,33 @@ const emit = defineEmits(['close'])
 
 const fileInput = ref(null)
 const fileName = ref('')
-const fileText = ref('')
 const fileCount = ref(0)
+// The file as an import document, and the requests it is sent in (one unless it exceeds the server's limits).
+const doc = ref(null)
+const parts = ref([])
 // Set when the chosen file is a CSV: its rows, which become JSON once a slug is picked.
 const csv = ref(null)
 const csvSlug = ref('')
 const slugs = ref([])
 const error = ref('')
 const busy = ref(false)
+// True while a real import is writing; choosing another file is blocked until it ends.
+const importing = ref(false)
+// While a multi-part file is being sent: { part, of }.
+const progress = ref(null)
 // The dry-run result for the current file; null until the file has been checked.
 const check = ref(null)
 // The result of the real import; set once it has run.
 const done = ref(null)
+// Set when a real import stopped part-way: earlier parts were imported, this part and later ones were not.
+const partial = ref(null)
+
+// Ownership of the drawer's state. Choosing a file, changing the CSV slug, resetting and closing each take a
+// new generation; an async read, check or import only applies its result while its generation is current.
+// Without this, a slow check of an earlier file could enable Import for the file chosen after it.
+let generation = 0
+const claim = () => ++generation
+const owns = (mine) => mine === generation
 
 const canImport = computed(() => check.value && check.value.error_count === 0 && check.value.imported > 0)
 const hiddenErrors = computed(() => (check.value ? check.value.error_count - check.value.errors.length : 0))
@@ -42,31 +58,51 @@ const loadSlugs = async () => {
   }
 }
 
-const reset = () => {
-  fileName.value = ''
-  fileText.value = ''
+const clearFile = () => {
+  doc.value = null
+  parts.value = []
   fileCount.value = 0
   csv.value = null
-  csvSlug.value = ''
   error.value = ''
   check.value = null
+  partial.value = null
+  progress.value = null
+  busy.value = false
+}
+
+const reset = () => {
+  claim()
+  clearFile()
+  fileName.value = ''
+  csvSlug.value = ''
   done.value = null
+  importing.value = false
   if (fileInput.value) fileInput.value.value = ''
 }
 
 const plural = (count, word) => `${count.toLocaleString()} ${word}${count === 1 ? '' : 's'}`
 
+const useDocument = async (value, mine) => {
+  try {
+    parts.value = splitImportDocument(value)
+  } catch (err) {
+    error.value = err.message
+    return
+  }
+  doc.value = value
+  await runCheck(mine)
+}
+
 const pickFile = async (event) => {
+  const mine = claim()
   const file = event.target.files?.[0]
-  check.value = null
-  error.value = ''
-  fileText.value = ''
-  fileCount.value = 0
-  csv.value = null
+  clearFile()
   fileName.value = file?.name || ''
   if (!file) return
 
   const text = await file.text()
+  if (!owns(mine)) return // another file was chosen while this one was being read
+
   if (/\.csv$/i.test(file.name) || file.type === 'text/csv') {
     try {
       csv.value = describeCSV(text)
@@ -75,10 +111,12 @@ const pickFile = async (event) => {
       return
     }
     fileCount.value = csv.value.rows.length
+    const slugBefore = csvSlug.value
     if (!csv.value.hasSlugColumn && !csvSlug.value) {
       csvSlug.value = (slugs.value.find((slug) => slug.is_default) || slugs.value[0])?.name || ''
     }
-    await buildFromCSV()
+    // A changed slug triggers the watcher below, which builds and checks the file itself.
+    if (csvSlug.value === slugBefore) await buildFromCSV()
     return
   }
 
@@ -93,26 +131,35 @@ const pickFile = async (event) => {
     error.value = 'Expected a JSON object with a "licenses" array, like the file Export downloads.'
     return
   }
-  fileText.value = text
   fileCount.value = parsed.licenses.length
-  await runCheck()
+  await useDocument(parsed, mine)
 }
 
 const buildFromCSV = async () => {
+  const mine = claim()
   check.value = null
+  error.value = ''
+  doc.value = null
+  parts.value = []
   if (!csv.value || (needsSlug.value && !csvSlug.value)) return
-  fileText.value = JSON.stringify(csvToImportDocument(csv.value, csvSlug.value || undefined))
-  await runCheck()
+  let value
+  try {
+    value = csvToImportDocument(csv.value, csvSlug.value || undefined)
+  } catch (err) {
+    error.value = err.message
+    return
+  }
+  await useDocument(value, mine)
 }
 
 watch(csvSlug, () => {
   if (csv.value) buildFromCSV()
 })
 
-// A 422 still carries a full import report, listing what is wrong with the file.
-const send = async (dryRun) => {
+// A 422 still carries a full import report, listing what is wrong with the part.
+const sendPart = async (body, dryRun) => {
   try {
-    const res = await licensesAPI.import(fileText.value, dryRun)
+    const res = await licensesAPI.import(body, dryRun)
     return res.data
   } catch (err) {
     if (err?.response?.status === 422 && err.response.data?.errors) return err.response.data
@@ -120,43 +167,70 @@ const send = async (dryRun) => {
   }
 }
 
-const runCheck = async () => {
+const send = (dryRun, mine) =>
+  sendInParts({
+    doc: doc.value,
+    parts: parts.value,
+    dryRun,
+    send: sendPart,
+    onProgress: (part, of) => {
+      if (owns(mine)) progress.value = of > 1 ? { part, of } : null
+    },
+  })
+
+const runCheck = async (mine) => {
   busy.value = true
   error.value = ''
   try {
-    check.value = await send(true)
+    const result = await send(true, mine)
+    if (owns(mine)) check.value = result
   } catch (err) {
-    error.value = errorMessage(err, 'Could not check the file')
+    if (owns(mine)) error.value = errorMessage(err, 'Could not check the file')
   } finally {
-    busy.value = false
+    if (owns(mine)) {
+      busy.value = false
+      progress.value = null
+    }
   }
 }
 
 const runImport = async () => {
+  const mine = generation
   busy.value = true
+  importing.value = true
   error.value = ''
+  partial.value = null
+  let result = null
   try {
-    const result = await send(false)
+    result = await send(false, mine)
+    if (!owns(mine)) return
     if (result.error_count > 0) {
-      // Something changed since the check, e.g. a slug was archived. Show the new report.
+      // Something changed since the check, e.g. a slug was archived. Show the new report, and say which
+      // parts already went in: running the same file again later skips them.
       check.value = result
+      if (result.imported > 0 || result.partsSent > 1) partial.value = result
       return
     }
     done.value = result
-    notifyLicensesChanged()
   } catch (err) {
-    error.value = errorMessage(err, 'Import failed')
+    if (owns(mine)) error.value = errorMessage(err, 'Import failed')
   } finally {
-    busy.value = false
+    // Refresh the list whenever this import may have written anything, even if the drawer has since been
+    // closed or reset. A failed request part-way through a multi-part file may also have written parts.
+    if (!result || result.imported > 0) notifyLicensesChanged()
+    if (owns(mine)) {
+      busy.value = false
+      importing.value = false
+      progress.value = null
+    }
   }
 }
 
 watch(
   () => props.open,
   (open) => {
-    if (!open) return
     reset()
-    loadSlugs()
+    if (open) loadSlugs()
   },
 )
 </script>
@@ -184,14 +258,15 @@ watch(
       <label class="block">
         <span class="field-label">File</span>
         <span
-          class="flex cursor-pointer items-center gap-3 rounded-xl bg-surface-lowest px-4 py-3.5 shadow-ghost transition hover:bg-surface-container"
+          class="flex items-center gap-3 rounded-xl bg-surface-lowest px-4 py-3.5 shadow-ghost transition"
+          :class="importing ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:bg-surface-container'"
         >
           <FileUp class="h-5 w-5 shrink-0 text-ink-muted" :stroke-width="1.8" />
           <span class="min-w-0 flex-1">
             <span class="block truncate text-sm text-ink">{{ fileName || 'Choose a .json file' }}</span>
             <span v-if="fileCount" class="block font-label text-xs text-ink-faint">{{ plural(fileCount, 'license') }}</span>
           </span>
-          <input ref="fileInput" type="file" accept=".json,application/json,.csv,text/csv" class="sr-only" @change="pickFile" />
+          <input ref="fileInput" type="file" accept=".json,application/json,.csv,text/csv" class="sr-only" :disabled="importing" @change="pickFile" />
         </span>
         <span class="field-hint">
           A JSON file in the format Export downloads, or a CSV such as a LemonSqueezy license key export.
@@ -219,7 +294,9 @@ watch(
         <code v-for="column in csv.metadataColumns" :key="column" class="ml-1 font-mono text-ink-soft">{{ column }}</code>
       </p>
 
-      <p v-if="busy && !check" class="text-sm text-ink-muted">Checking file…</p>
+      <p v-if="busy && !check" class="text-sm text-ink-muted">
+        Checking file<template v-if="progress">, part {{ progress.part }} of {{ progress.of }}</template>…
+      </p>
 
       <div v-if="check" class="space-y-3">
         <div v-if="check.error_count === 0" class="rounded-xl bg-surface-lowest p-4 shadow-ghost">
@@ -230,15 +307,24 @@ watch(
           <p v-if="check.skipped > 0" class="mt-1 text-sm text-ink-muted">
             {{ plural(check.skipped, 'key') }} already {{ check.skipped === 1 ? 'exists' : 'exist' }} and will be skipped.
           </p>
+          <p v-if="parts.length > 1 && check.imported > 0" class="mt-1 text-sm text-ink-muted">
+            The file is larger than one request allows, so it will be sent in {{ parts.length }} parts.
+          </p>
         </div>
 
         <div v-else class="rounded-xl bg-critical/10 p-4">
           <p class="flex items-center gap-2 text-sm font-medium text-critical">
             <TriangleAlert class="h-4 w-4" :stroke-width="2" />
-            {{ plural(check.error_count, 'problem') }} found. Nothing was imported.
+            {{ plural(check.error_count, 'problem') }} found.
+            <template v-if="!partial">Nothing was imported.</template>
+          </p>
+          <p v-if="partial" class="mt-2 text-xs leading-5 text-ink-soft">
+            The import stopped at part {{ partial.partsSent }} of {{ partial.parts }}.
+            {{ plural(partial.imported, 'license') }} from earlier parts {{ partial.imported === 1 ? 'was' : 'were' }} imported;
+            nothing from part {{ partial.partsSent }} onwards was. Importing the fixed file again skips the licenses already in.
           </p>
           <ul class="mt-3 max-h-72 space-y-1.5 overflow-y-auto">
-            <li v-for="issue in check.errors" :key="issue.index" class="text-xs leading-5 text-ink-soft">
+            <li v-for="(issue, i) in check.errors" :key="`${issue.index}-${i}`" class="text-xs leading-5 text-ink-soft">
               <span class="font-label text-ink-faint">licenses[{{ issue.index }}]</span>
               <span v-if="issue.license_key" class="ml-1.5 font-mono">{{ issue.license_key }}</span>
               <span class="ml-1.5">{{ issue.message }}</span>
@@ -260,7 +346,8 @@ watch(
       <template v-else>
         <button class="btn-ghost" @click="emit('close')">Cancel</button>
         <button class="btn-primary ml-auto" :disabled="busy || !canImport" @click="runImport">
-          {{ busy && check ? 'Importing…' : canImport ? `Import ${plural(check.imported, 'license')}` : 'Import' }}
+          <template v-if="busy && check">Importing<template v-if="progress"> part {{ progress.part }} of {{ progress.of }}</template>…</template>
+          <template v-else>{{ canImport ? `Import ${plural(check.imported, 'license')}` : 'Import' }}</template>
         </button>
       </template>
     </template>

@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -139,14 +140,15 @@ func rfc3339NanoPtr(t *time.Time) *string {
 // Imports deliberately emit no license.generated webhooks: these licenses were already issued, and
 // receivers such as a "send the key to the customer" hook must not fire again for each one.
 func (s *Server) handleImportLicenses(w http.ResponseWriter, r *http.Request) {
-	dryRun, err := parseOptionalBoolQuery(r, "dry_run")
+	dryRun, err := parseDryRunQuery(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 		return
 	}
 
 	var doc licenseTransferDocument
-	if err := decodeJSONWithLimit(r, &doc, maxImportBodyBytes); err != nil {
+	// Numbers in metadata and attributes stay json.Number, so large integers are not rounded via float64.
+	if err := decodeJSONWithLimit(r, &doc, maxImportBodyBytes, true); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 		return
 	}
@@ -173,8 +175,9 @@ func (s *Server) handleImportLicenses(w http.ResponseWriter, r *http.Request) {
 	fileIndex := make([]int, 0, len(doc.Licenses))
 	issues := make([]storage.ImportIssue, 0)
 	seenKeys := make(map[string]int, len(doc.Licenses))
+	now := time.Now().UTC()
 	for idx, record := range doc.Licenses {
-		license, err := parseImportLicense(record)
+		license, err := parseImportLicense(record, now)
 		if err == nil {
 			if first, dup := seenKeys[license.Key]; dup {
 				err = fmt.Errorf("license_key duplicates licenses[%d]", first)
@@ -241,7 +244,7 @@ func mapImportIssues(issues []storage.ImportIssue) ([]importIssueResponse, int) 
 	return out, len(issues)
 }
 
-func parseImportLicense(record licenseTransferRecord) (storage.ImportLicense, error) {
+func parseImportLicense(record licenseTransferRecord, now time.Time) (storage.ImportLicense, error) {
 	key := strings.TrimSpace(record.LicenseKey)
 	if err := requireField(key, "license_key"); err != nil {
 		return storage.ImportLicense{}, err
@@ -263,7 +266,8 @@ func parseImportLicense(record licenseTransferRecord) (storage.ImportLicense, er
 
 	license := storage.ImportLicense{Key: key, Slug: slug, MaxActivations: record.MaxActivations}
 
-	switch strings.TrimSpace(record.Status) {
+	status := strings.TrimSpace(record.Status)
+	switch status {
 	case "", "inactive", "active", "expired":
 		// Not revoked. The stored status follows from the imported seats, and expiry from expires_at.
 	case "revoked":
@@ -292,6 +296,11 @@ func parseImportLicense(record licenseTransferRecord) (storage.ImportLicense, er
 	if license.RevokedAt != nil && !license.Revoked {
 		return storage.ImportLicense{}, fmt.Errorf("revoked_at is set but status is not revoked")
 	}
+	// Expiry is only ever derived from expires_at, so an "expired" license without a past expires_at
+	// would arrive usable. Refuse it rather than silently reviving it.
+	if status == "expired" && (license.ExpiresAt == nil || license.ExpiresAt.After(now)) {
+		return storage.ImportLicense{}, fmt.Errorf("status is expired, so expires_at must be set to a time in the past")
+	}
 
 	license.Metadata = record.Metadata
 	if license.Metadata == nil {
@@ -300,9 +309,15 @@ func parseImportLicense(record licenseTransferRecord) (storage.ImportLicense, er
 	if err := validateMetadata(license.Metadata); err != nil {
 		return storage.ImportLicense{}, err
 	}
+	if err := rejectNULInJSON(license.Metadata, "metadata"); err != nil {
+		return storage.ImportLicense{}, err
+	}
 	// Left out (nil) means the slug's attributes, like a generated license.
 	license.Attributes = record.Attributes
 	if err := validateAttributes(license.Attributes); err != nil {
+		return storage.ImportLicense{}, err
+	}
+	if err := rejectNULInJSON(license.Attributes, "attributes"); err != nil {
 		return storage.ImportLicense{}, err
 	}
 
@@ -333,12 +348,18 @@ func parseImportActivation(raw licenseTransferActivation) (storage.ImportActivat
 	if err := validateFieldLength(fingerprint, "fingerprint", maxFingerprintLength); err != nil {
 		return storage.ImportActivation{}, err
 	}
+	if strings.ContainsRune(fingerprint, 0) {
+		return storage.ImportActivation{}, fmt.Errorf("fingerprint must not contain NUL (U+0000) characters")
+	}
 
 	activation := storage.ImportActivation{Fingerprint: fingerprint, Metadata: raw.Metadata}
 	if activation.Metadata == nil {
 		activation.Metadata = map[string]any{}
 	}
 	if err := validateMetadata(activation.Metadata); err != nil {
+		return storage.ImportActivation{}, err
+	}
+	if err := rejectNULInJSON(activation.Metadata, "metadata"); err != nil {
 		return storage.ImportActivation{}, err
 	}
 
@@ -364,14 +385,53 @@ func parseImportTime(raw *string, field string) (*time.Time, error) {
 	return parsed, nil
 }
 
-func parseOptionalBoolQuery(r *http.Request, name string) (bool, error) {
-	raw := strings.TrimSpace(r.URL.Query().Get(name))
-	if raw == "" {
+// rejectNULInJSON refuses U+0000 in any string or key. PostgreSQL cannot store it in TEXT or JSONB, so
+// without this check a dry run would pass and the real import would then fail.
+func rejectNULInJSON(value any, label string) error {
+	var walk func(v any) bool
+	walk = func(v any) bool {
+		switch typed := v.(type) {
+		case string:
+			return strings.ContainsRune(typed, 0)
+		case map[string]any:
+			for k, item := range typed {
+				if strings.ContainsRune(k, 0) || walk(item) {
+					return true
+				}
+			}
+		case []any:
+			for _, item := range typed {
+				if walk(item) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if m, ok := value.(map[string]any); ok && m != nil && walk(m) {
+		return fmt.Errorf("%s must not contain NUL (U+0000) characters", label)
+	}
+	return nil
+}
+
+// parseDryRunQuery reads ?dry_run strictly. r.URL.Query() silently drops pairs it cannot parse, which
+// would turn a mistyped dry run (say dry_run=%zz) into a real import, so a malformed query is refused.
+// No dry_run parameter at all means a real import.
+func parseDryRunQuery(r *http.Request) (bool, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return false, fmt.Errorf("invalid query string: %v", err)
+	}
+	raw, present := values["dry_run"]
+	if !present {
 		return false, nil
 	}
-	value, err := strconv.ParseBool(raw)
+	if len(raw) != 1 {
+		return false, fmt.Errorf("dry_run must be given once")
+	}
+	value, err := strconv.ParseBool(strings.TrimSpace(raw[0]))
 	if err != nil {
-		return false, fmt.Errorf("%s must be true or false", name)
+		return false, fmt.Errorf("dry_run must be true or false")
 	}
 	return value, nil
 }

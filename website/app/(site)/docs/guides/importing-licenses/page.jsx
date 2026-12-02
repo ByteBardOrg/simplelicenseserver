@@ -113,7 +113,7 @@ export default function ImportingLicensesGuidePage() {
           </li>
           <li>
             The file is checked straight away and nothing is written yet. You either see how many licenses will be
-            imported and how many already exist, or a list of every problem with its position in the file.
+            imported and how many already exist, or a list of problems (up to 100) with their position in the file.
           </li>
           <li>
             Fix any problems and choose the file again, then click <strong>Import</strong>.
@@ -129,8 +129,10 @@ export default function ImportingLicensesGuidePage() {
       <div className="card" style={{ marginTop: "1rem" }}>
         <h3>JSON format</h3>
         <p>
-          This is the same format <Link href="/docs/api/management-licenses-export/">export</Link> produces, so an
-          export from one server can be imported into another unchanged.
+          This is the same format <Link href="/docs/api/management-licenses-export/">export</Link> produces. The
+          management UI imports an export of any size: a file over the per-request limits of 10,000 licenses or 32
+          MB is sent in parts automatically. With the API, a larger export has to be split into several valid import
+          documents first; creating the slugs on the destination server does not change these limits.
         </p>
         <CodeExample language="json" code={jsonExample} />
         <ul>
@@ -146,8 +148,11 @@ export default function ImportingLicensesGuidePage() {
             expires. The slug&apos;s expiry policy is not applied to imports.
           </li>
           <li>
-            <code>status: &quot;revoked&quot;</code> imports a revoked license. Any other status is ignored: a license
-            with devices becomes <code>active</code>, one without becomes <code>inactive</code>.
+            <code>status</code> accepts <code>inactive</code>, <code>active</code>, <code>expired</code> and{" "}
+            <code>revoked</code>. <code>revoked</code> imports a revoked license. The other accepted values take their
+            status from the devices: <code>active</code> with devices, <code>inactive</code> without.{" "}
+            <code>expired</code> also needs an <code>expires_at</code> in the past, so an expired license can&apos;t
+            arrive usable. Any other value rejects that license with an error.
           </li>
           <li>
             <code>activations</code> lists devices that stay activated, each with a <code>fingerprint</code> and
@@ -252,11 +257,13 @@ export default function ImportingLicensesGuidePage() {
         <CodeExample language="bash" code={curlExample} />
         <p>
           The response reports what happened. If any license is invalid, the status is <code>422</code>, nothing is
-          imported, and <code>errors</code> lists each problem with its <code>index</code> in <code>licenses</code>.
+          imported, and <code>errors</code> lists up to 100 problems with their <code>index</code> in{" "}
+          <code>licenses</code>. <code>error_count</code> gives the total.
         </p>
         <CodeExample language="json" code={reportExample} />
         <p>
-          Each request takes at most 10,000 licenses (32 MB). Split larger files. Because existing keys are
+          Each request takes at most 10,000 licenses and 32 MB. Split larger files into several valid import
+          documents (the management UI does this for you). Because existing keys are
           skipped, sending the parts one after another is safe.
         </p>
       </div>

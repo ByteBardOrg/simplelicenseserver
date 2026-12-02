@@ -562,11 +562,13 @@ func writeRawJSON(w http.ResponseWriter, status int, body []byte) {
 }
 
 func decodeJSON(r *http.Request, dst any) error {
-	return decodeJSONWithLimit(r, dst, maxBodyBytes)
+	return decodeJSONWithLimit(r, dst, maxBodyBytes, false)
 }
 
-// decodeJSONWithLimit is decodeJSON with a body size cap other than maxBodyBytes.
-func decodeJSONWithLimit(r *http.Request, dst any, maxBytes int) error {
+// decodeJSONWithLimit is decodeJSON with a body size cap other than maxBodyBytes. With useNumber, numbers
+// inside free-form values (map[string]any, []any) decode as json.Number instead of float64, so integers
+// beyond 2^53, such as order IDs, are stored exactly as sent.
+func decodeJSONWithLimit(r *http.Request, dst any, maxBytes int, useNumber bool) error {
 	defer r.Body.Close()
 
 	if err := requireJSONContentType(r.Header.Get("Content-Type")); err != nil {
@@ -588,6 +590,9 @@ func decodeJSONWithLimit(r *http.Request, dst any, maxBytes int) error {
 
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
+	if useNumber {
+		decoder.UseNumber()
+	}
 
 	if err := decoder.Decode(dst); err != nil {
 		if errors.Is(err, io.EOF) {
