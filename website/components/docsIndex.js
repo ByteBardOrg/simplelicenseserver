@@ -147,6 +147,13 @@ export const docsIndex = [
     keywords: ["0.2.0", "0.1.0", "migration", "breaking changes"]
   },
   {
+    href: "/docs/migration/0-5-0-to-0-6-0/",
+    title: "0.5.0 -> 0.6.0",
+    summary: "License import and export, including CSV and LemonSqueezy migration. No breaking changes.",
+    icon: "bx-git-compare",
+    keywords: ["0.6.0", "0.5.0", "migration", "upgrade", "import", "export", "lemonsqueezy"]
+  },
+  {
     href: "/docs/migration/0-4-0-to-0-5-0/",
     title: "0.4.0 -> 0.5.0",
     summary: "Breaking: /api/v1 routes, one runtime response shape, slug products, and license edit/restore/device removal endpoints.",

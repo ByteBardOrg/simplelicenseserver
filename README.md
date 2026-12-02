@@ -1,6 +1,6 @@
 # Simple License Server API
 
-Current API version: `0.5.0`
+Current API version: `0.6.0`
 
 This repository contains the Go API, the bundled management UI, and the documentation website for Simple License Server.
 
