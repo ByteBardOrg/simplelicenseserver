@@ -4,7 +4,7 @@ import { CircleCheck, FileUp, TriangleAlert } from 'lucide-vue-next'
 import UiDrawer from '@/components/UiDrawer.vue'
 import { licensesAPI, slugAPI } from '@/stores/api'
 import { csvToImportDocument, describeCSV } from '@/lib/csvImport'
-import { runImport as sendInParts, splitImportDocument } from '@/lib/importBatches'
+import { licenseSlices, runImport as sendInParts, splitImportDocument } from '@/lib/importBatches'
 import { notifyLicensesChanged } from '@/lib/ui'
 import { errorMessage } from '@/lib/format'
 
@@ -82,9 +82,10 @@ const reset = () => {
 
 const plural = (count, word) => `${count.toLocaleString()} ${word}${count === 1 ? '' : 's'}`
 
-const useDocument = async (value, mine) => {
+// licenseTexts, for a JSON file, are each license's original text, so it is sent exactly as written.
+const useDocument = async (value, mine, licenseTexts) => {
   try {
-    parts.value = splitImportDocument(value)
+    parts.value = splitImportDocument(value, licenseTexts ? { licenseTexts } : {})
   } catch (err) {
     error.value = err.message
     return
@@ -132,7 +133,7 @@ const pickFile = async (event) => {
     return
   }
   fileCount.value = parsed.licenses.length
-  await useDocument(parsed, mine)
+  await useDocument(parsed, mine, licenseSlices(text))
 }
 
 const buildFromCSV = async () => {

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -18,10 +20,11 @@ const (
 	licenseTransferFormat  = "simple-license-server/licenses"
 	licenseTransferVersion = 1
 
-	maxImportBodyBytes         = 32 << 20
-	maxImportLicenses          = 10000
-	maxImportActivationsPerKey = 1000
-	maxReportedImportIssues    = 100
+	// maxImportBodyBytes is the only bound on a single license's size, including its devices: a slug's seat
+	// limit has no maximum, so an exported license may list any number of active devices and must still import.
+	maxImportBodyBytes      = 32 << 20
+	maxImportLicenses       = 10000
+	maxReportedImportIssues = 100
 )
 
 type licenseTransferDocument struct {
@@ -90,8 +93,19 @@ func (s *Server) handleExportLicenses(w http.ResponseWriter, r *http.Request) {
 		doc.Licenses = append(doc.Licenses, mapLicenseTransferRecord(license))
 	}
 
+	// Written without HTML escaping: json.Marshal turns <, > and & into six-byte \u003c sequences, which
+	// would make an exported license larger than the request it was imported in, possibly too large to import
+	// again. The response is a JSON attachment, never HTML, so the escaping protects nothing here.
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(doc); err != nil {
+		s.writeUnexpectedError(w, "failed to encode license export", err)
+		return
+	}
+
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="licenses-%s.json"`, now.Format("20060102-150405")))
-	writeJSON(w, http.StatusOK, doc)
+	writeRawJSON(w, http.StatusOK, body.Bytes())
 }
 
 func mapLicenseTransferRecord(license storage.ExportedLicense) licenseTransferRecord {
@@ -321,9 +335,6 @@ func parseImportLicense(record licenseTransferRecord, now time.Time) (storage.Im
 		return storage.ImportLicense{}, err
 	}
 
-	if len(record.Activations) > maxImportActivationsPerKey {
-		return storage.ImportLicense{}, fmt.Errorf("activations exceeds %d per license", maxImportActivationsPerKey)
-	}
 	seen := make(map[string]struct{}, len(record.Activations))
 	for idx, raw := range record.Activations {
 		activation, err := parseImportActivation(raw)

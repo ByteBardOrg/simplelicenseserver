@@ -483,3 +483,49 @@ func TestImportLicensesRejectsNULCharacters(t *testing.T) {
 		})
 	}
 }
+
+func TestExportLicensesDoesNotHTMLEscape(t *testing.T) {
+	handler := newTestServer(stubService{
+		exportLicensesFn: func(ctx context.Context) ([]storage.ExportedLicense, error) {
+			return []storage.ExportedLicense{{
+				Key: "K", Slug: "pro", Status: "inactive", MaxActivations: 1,
+				Metadata:    map[string]any{"note": "<a&b>"},
+				Attributes:  map[string]any{},
+				Activations: []storage.ExportedActivation{},
+			}}, nil
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/management/licenses/export", nil)
+	req.Header.Set("Authorization", "Bearer "+testManagementKey)
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"note":"<a&b>"`) {
+		t.Fatalf("expected <, > and & written as is, got %d %s", rr.Code, rr.Body.String())
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("expected application/json, got %q", ct)
+	}
+}
+
+func TestImportLicensesAcceptsMoreThanAThousandDevices(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`{"licenses": [{"license_key": "MANY", "slug": "pro", "max_activations": 1500, "activations": [`)
+	for i := 0; i < 1500; i++ {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `{"fingerprint": "fp-%d"}`, i)
+	}
+	b.WriteString(`]}]}`)
+
+	var got storage.ImportLicensesParams
+	handler := newTestServer(stubService{
+		importLicensesFn: func(ctx context.Context, params storage.ImportLicensesParams) (storage.ImportLicensesResult, error) {
+			got = params
+			return storage.ImportLicensesResult{Imported: 1}, nil
+		},
+	})
+	if rr := doImport(t, handler, "", b.String()); rr.Code != http.StatusOK || len(got.Licenses[0].Activations) != 1500 {
+		t.Fatalf("expected a license with 1,500 devices to import, got %d", rr.Code)
+	}
+}

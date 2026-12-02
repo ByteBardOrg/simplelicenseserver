@@ -1,45 +1,136 @@
 // Splits an import document into requests the server accepts, so an export of any size can be restored.
 //
-// POST /management/licenses/import takes at most MAX_LICENSES_PER_REQUEST licenses and 32 MiB per request
-// (maxImportLicenses and maxImportBodyBytes in internal/api/management_license_transfer.go). A file within
-// both limits is sent as one request, exactly as before. A larger file is cut into parts that each fit.
+// POST /management/licenses/import takes at most MAX_LICENSES_PER_REQUEST licenses and MAX_BYTES_PER_REQUEST
+// bytes per request (maxImportLicenses and maxImportBodyBytes in internal/api/management_license_transfer.go).
+// A file within both limits is sent as one request. A larger one is cut into parts that each fit. Part sizes
+// are counted exactly, so the UI accepts every license the server would: a license fails here only if it
+// cannot fit in a request on its own, which the server would refuse too.
+//
+// Licenses from a JSON file are sent as their original text, never re-serialized: JSON.parse would round
+// integers beyond 2^53 (an order ID in metadata, say), and the server keeps those exactly.
 
 export const MAX_LICENSES_PER_REQUEST = 10000
-// Below the server's 32 MiB so the envelope and any rounding never push a part over.
-export const MAX_BYTES_PER_REQUEST = 30 * 1024 * 1024
+export const MAX_BYTES_PER_REQUEST = 32 * 1024 * 1024
 
 const encoder = new TextEncoder()
-const byteLength = (value) => encoder.encode(JSON.stringify(value)).length
+const byteLength = (text) => encoder.encode(text).length
+
+// licenseSlices returns the source text of each element of the top-level "licenses" array of a JSON
+// document that JSON.parse has already accepted, so the text is known to be valid. Like JSON.parse, it
+// uses the last "licenses" key if there are several.
+export const licenseSlices = (text) => {
+  let i = 0
+  const n = text.length
+  const skipWhitespace = () => {
+    while (i < n && (text[i] === ' ' || text[i] === '\t' || text[i] === '\n' || text[i] === '\r')) i++
+  }
+  const skipString = () => {
+    i++ // opening quote
+    while (text[i] !== '"') i += text[i] === '\\' ? 2 : 1
+    i++ // closing quote
+  }
+  const skipValue = () => {
+    const first = text[i]
+    if (first === '"') return skipString()
+    if (first === '{' || first === '[') {
+      let depth = 0
+      do {
+        const ch = text[i]
+        if (ch === '"') {
+          skipString()
+          continue
+        }
+        if (ch === '{' || ch === '[') depth++
+        else if (ch === '}' || ch === ']') depth--
+        i++
+      } while (depth > 0)
+      return
+    }
+    while (i < n && !',}] \t\n\r'.includes(text[i])) i++ // number, true, false or null
+  }
+
+  let slices = null
+  skipWhitespace()
+  if (text[i] !== '{') return null
+  i++
+  skipWhitespace()
+  while (text[i] !== '}') {
+    const keyStart = i
+    skipString()
+    const key = JSON.parse(text.slice(keyStart, i))
+    skipWhitespace()
+    i++ // colon
+    skipWhitespace()
+    if (key === 'licenses' && text[i] === '[') {
+      slices = []
+      i++
+      skipWhitespace()
+      while (text[i] !== ']') {
+        const start = i
+        skipValue()
+        slices.push(text.slice(start, i))
+        skipWhitespace()
+        if (text[i] === ',') {
+          i++
+          skipWhitespace()
+        }
+      }
+      i++ // closing bracket
+    } else {
+      skipValue()
+    }
+    skipWhitespace()
+    if (text[i] === ',') {
+      i++
+      skipWhitespace()
+    }
+  }
+  return slices
+}
 
 // Returns [{ offset, body }], where body is the JSON text to send and offset is the file position of the
-// part's first license, used to report errors against the whole file. Fields besides licenses (format,
-// version) are copied into every part so the server still checks them.
-export const splitImportDocument = (doc, { maxLicenses = MAX_LICENSES_PER_REQUEST, maxBytes = MAX_BYTES_PER_REQUEST } = {}) => {
-  const { licenses, exported_at: _exportedAt, ...header } = doc
-  const envelopeBytes = byteLength({ ...header, licenses: [] })
+// part's first license, used to report errors against the whole file. Top-level fields besides licenses
+// (format, version) are copied into every part so the server still checks them; exported_at is dropped.
+// licenseTexts are the licenses' JSON texts; they default to re-serializing doc.licenses (fine for CSV,
+// whose values are all strings).
+export const splitImportDocument = (
+  doc,
+  { licenseTexts = doc.licenses.map((license) => JSON.stringify(license)), maxLicenses = MAX_LICENSES_PER_REQUEST, maxBytes = MAX_BYTES_PER_REQUEST } = {},
+) => {
+  if (licenseTexts.length !== doc.licenses.length) {
+    throw new Error('Could not read the licenses in this file.')
+  }
+  const { licenses: _licenses, exported_at: _exportedAt, ...header } = doc
+  const head = JSON.stringify(header)
+  const prefix = head === '{}' ? '{"licenses":[' : `${head.slice(0, -1)},"licenses":[`
+  const suffix = ']}'
+  const envelopeBytes = byteLength(prefix) + byteLength(suffix)
 
   const parts = []
   let current = []
   let currentBytes = envelopeBytes
   let offset = 0
 
-  licenses.forEach((license, idx) => {
-    const size = byteLength(license) + 1 // + the comma between licenses
+  licenseTexts.forEach((licenseText, idx) => {
+    const size = byteLength(licenseText)
     if (envelopeBytes + size > maxBytes) {
-      throw new Error(`License ${idx} is too large to import on its own (${size.toLocaleString()} bytes).`)
+      throw new Error(
+        `License ${idx} is too large to import: on its own it needs ${(envelopeBytes + size).toLocaleString()} bytes, and one request may be at most ${maxBytes.toLocaleString()}.`,
+      )
     }
-    if (current.length > 0 && (current.length >= maxLicenses || currentBytes + size > maxBytes)) {
-      parts.push({ offset, licenses: current })
+    const added = current.length > 0 ? size + 1 : size // + the comma before it
+    if (current.length > 0 && (current.length >= maxLicenses || currentBytes + added > maxBytes)) {
+      parts.push({ offset, texts: current })
       offset = idx
       current = []
       currentBytes = envelopeBytes
     }
-    current.push(license)
-    currentBytes += size
+    currentBytes += current.length > 0 ? size + 1 : size
+    current.push(licenseText)
   })
-  if (current.length > 0) parts.push({ offset, licenses: current })
+  if (current.length > 0) parts.push({ offset, texts: current })
 
-  return parts.map((part) => ({ offset: part.offset, body: JSON.stringify({ ...header, licenses: part.licenses }) }))
+  return parts.map((part) => ({ offset: part.offset, body: `${prefix}${part.texts.join(',')}${suffix}` }))
 }
 
 // The server finds duplicate keys within a request. Across parts it cannot: the second copy would just be
