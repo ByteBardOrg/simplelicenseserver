@@ -14,7 +14,14 @@ export default function ManagementApiPage() {
   const managementConceptSections = [
     {
       title: "License Management",
-      endpointKeys: ["management-licenses-list"]
+      endpointKeys: [
+        "management-licenses-list",
+        "management-licenses-get",
+        "management-licenses-update",
+        "management-licenses-remove-activation",
+        "management-licenses-export",
+        "management-licenses-import"
+      ]
     },
     {
       title: "Slug Management",

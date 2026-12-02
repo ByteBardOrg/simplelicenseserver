@@ -59,7 +59,8 @@ export default function ManagementUIConceptsPage() {
         <ul>
           <li>
             <strong>Licenses</strong>: search, filter by status, issue, edit seats and expiry, revoke and restore, list a
-            license&apos;s devices, add or remove devices, and issue offline tokens for a device.
+            license&apos;s devices, add or remove devices, issue offline tokens for a device, and import or export licenses
+            (see <Link href="/docs/guides/importing-licenses/">Importing Licenses</Link>).
           </li>
           <li><strong>Slugs</strong>: create, edit, and archive slug policy templates.</li>
           <li>

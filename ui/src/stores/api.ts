@@ -73,6 +73,11 @@ export const licensesAPI = {
   removeActivation: (id: string, activationId: number) =>
     managementApi.delete(`/licenses/${encodeURIComponent(id)}/activations/${activationId}`),
   generate: (data: { slug: string; metadata?: Record<string, any> }) => rootApi.post('/api/v1/generate', data, { headers: managementAuthHeaders() }),
+  // The export file is the import format, so a file from export() can be passed to import() as is.
+  export: () => managementApi.get('/licenses/export', { responseType: 'blob' }),
+  // body is the file's JSON text, sent unchanged. dryRun checks everything without writing.
+  import: (body: string, dryRun = false) =>
+    managementApi.post('/licenses/import', body, { params: dryRun ? { dry_run: true } : {} }),
 }
 
 export const webhooksAPI = {

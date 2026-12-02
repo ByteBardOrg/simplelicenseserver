@@ -70,6 +70,13 @@ export const docsIndex = [
     keywords: ["stripe", "example", "vercel", "webhook", "checkout", "generate"]
   },
   {
+    href: "/docs/guides/importing-licenses/",
+    title: "Importing Licenses",
+    summary: "Move licenses in from LemonSqueezy or another server without changing customers' keys.",
+    icon: "bx-import",
+    keywords: ["import", "export", "migrate", "migration", "lemonsqueezy", "lemon squeezy", "csv", "fingerprint", "switch provider"]
+  },
+  {
     href: "/docs/api/",
     title: "License API",
     summary: "License lifecycle endpoints with request/response examples.",
@@ -140,6 +147,13 @@ export const docsIndex = [
     keywords: ["0.2.0", "0.1.0", "migration", "breaking changes"]
   },
   {
+    href: "/docs/migration/0-5-0-to-0-6-0/",
+    title: "0.5.0 -> 0.6.0",
+    summary: "License import and export, including CSV and LemonSqueezy migration. No breaking changes.",
+    icon: "bx-git-compare",
+    keywords: ["0.6.0", "0.5.0", "migration", "upgrade", "import", "export", "lemonsqueezy"]
+  },
+  {
     href: "/docs/migration/0-4-0-to-0-5-0/",
     title: "0.4.0 -> 0.5.0",
     summary: "Breaking: /api/v1 routes, one runtime response shape, slug products, and license edit/restore/device removal endpoints.",
@@ -208,6 +222,20 @@ export const docsIndex = [
     summary: "Change seats or expiry, or revoke and restore a license.",
     icon: "bx-edit",
     keywords: ["management api", "licenses", "renew", "extend", "restore", "seats", "expiry"]
+  },
+  {
+    href: "/docs/api/management-licenses-export/",
+    title: "GET /management/licenses/export",
+    summary: "Download every license and its active devices as one JSON file.",
+    icon: "bx-download",
+    keywords: ["management api", "licenses", "export", "backup", "migrate", "download"]
+  },
+  {
+    href: "/docs/api/management-licenses-import/",
+    title: "POST /management/licenses/import",
+    summary: "Create licenses with existing keys from another server or provider.",
+    icon: "bx-upload",
+    keywords: ["management api", "licenses", "import", "migrate", "migration", "lemonsqueezy", "lemon squeezy", "csv"]
   },
   {
     href: "/docs/api/management-licenses-remove-activation/",

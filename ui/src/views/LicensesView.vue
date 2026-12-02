@@ -1,12 +1,13 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, KeyRound, Plus, Search } from 'lucide-vue-next'
+import { ChevronLeft, ChevronRight, Download, KeyRound, Plus, Search, Upload } from 'lucide-vue-next'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import LicenseDrawer from '@/components/LicenseDrawer.vue'
+import ImportLicensesDrawer from '@/components/ImportLicensesDrawer.vue'
 import { licensesAPI } from '@/stores/api'
-import { openIssueDrawer, ui } from '@/lib/ui'
+import { openIssueDrawer, toast, toastError, ui } from '@/lib/ui'
 import { errorMessage, formatDate, formatRelative } from '@/lib/format'
 
 const PAGE_SIZE = 15
@@ -15,6 +16,8 @@ const licenses = ref([])
 const loading = ref(false)
 const loadError = ref('')
 const selectedId = ref('')
+const importOpen = ref(false)
+const exporting = ref(false)
 
 const query = ref('')
 const status = ref('')
@@ -86,13 +89,42 @@ const seatPercent = (license) => {
   return Math.min(100, (Number(license.active_seats || 0) / max) * 100)
 }
 
+// The export holds every license key, so it is downloaded straight to a file rather than shown.
+const exportLicenses = async () => {
+  exporting.value = true
+  try {
+    const res = await licensesAPI.export()
+    const match = /filename="([^"]+)"/.exec(res.headers['content-disposition'] || '')
+    const url = URL.createObjectURL(res.data)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = match ? match[1] : 'licenses.json'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    toast('Export downloaded')
+  } catch (err) {
+    toastError(errorMessage(err, 'Export failed'))
+  } finally {
+    exporting.value = false
+  }
+}
+
 watch(() => ui.licensesVersion, load)
 onMounted(load)
 </script>
 
 <template>
   <div>
-    <PageHeader title="Licenses" description="Every key you have issued. Click a row to see its devices, change its limits, or revoke it." />
+    <PageHeader title="Licenses" description="Every key you have issued. Click a row to see its devices, change its limits, or revoke it.">
+      <button class="btn-secondary" @click="importOpen = true">
+        <Upload class="h-4 w-4" :stroke-width="2" /> Import
+      </button>
+      <button class="btn-secondary" :disabled="exporting" title="Download every license, with its devices, as a JSON file" @click="exportLicenses">
+        <Download class="h-4 w-4" :stroke-width="2" /> {{ exporting ? 'Exporting…' : 'Export' }}
+      </button>
+    </PageHeader>
 
     <div class="mt-8 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
       <div class="flex gap-1 overflow-x-auto rounded-xl bg-surface-low/80 p-1 shadow-ghost">
@@ -130,10 +162,15 @@ onMounted(load)
         </template>
         <template v-else>
           <p class="mt-4 font-medium text-ink">No licenses yet</p>
-          <p class="mt-1 text-sm text-ink-muted">Issue your first key to get started.</p>
-          <button class="btn-primary mt-5" @click="openIssueDrawer">
-            <Plus class="h-4 w-4" :stroke-width="2.4" /> New license
-          </button>
+          <p class="mt-1 text-sm text-ink-muted">Issue your first key, or import the ones you already sold.</p>
+          <div class="mt-5 flex gap-2">
+            <button class="btn-primary" @click="openIssueDrawer">
+              <Plus class="h-4 w-4" :stroke-width="2.4" /> New license
+            </button>
+            <button class="btn-secondary" @click="importOpen = true">
+              <Upload class="h-4 w-4" :stroke-width="2" /> Import
+            </button>
+          </div>
         </template>
       </div>
 
@@ -186,5 +223,6 @@ onMounted(load)
     </section>
 
     <LicenseDrawer :license-id="selectedId" @close="selectedId = ''" />
+    <ImportLicensesDrawer :open="importOpen" @close="importOpen = false" />
   </div>
 </template>

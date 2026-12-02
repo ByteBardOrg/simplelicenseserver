@@ -16,6 +16,7 @@ const referenceExtras = [{ href: "/docs/management-api/", title: "Management API
 const supportLinks = [
   { href: "/docs/configuration/", title: "Configuration" },
   { href: "/docs/guides/stripe/", title: "Stripe Example" },
+  { href: "/docs/guides/importing-licenses/", title: "Importing Licenses" },
   { href: "/docs/migration/", title: "Migration" }
 ];
 

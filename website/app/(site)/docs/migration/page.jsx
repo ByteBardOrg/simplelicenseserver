@@ -16,6 +16,12 @@ export default function MigrationPage() {
       <p>Use these guides when moving between published API versions.</p>
 
       <div className="docs-list" style={{ marginTop: "1rem" }}>
+        <Link className="docs-item" href="/docs/migration/0-5-0-to-0-6-0/">
+          <div className="eyebrow">Migration</div>
+          <h3>0.5.0 -&gt; 0.6.0</h3>
+          <p>License import and export, including CSV and LemonSqueezy migration. No breaking changes.</p>
+        </Link>
+
         <Link className="docs-item" href="/docs/migration/0-4-0-to-0-5-0/">
           <div className="eyebrow">Migration · Breaking</div>
           <h3>0.4.0 -&gt; 0.5.0</h3>

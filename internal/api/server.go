@@ -176,6 +176,8 @@ type licenseService interface {
 	GetLicense(ctx context.Context, licenseID string) (storage.LicenseDetail, error)
 	UpdateLicense(ctx context.Context, licenseID string, params storage.UpdateLicenseParams) (storage.UpdatedLicense, error)
 	RemoveActivation(ctx context.Context, licenseID string, activationID int64) (storage.RemovedActivation, error)
+	ImportLicenses(ctx context.Context, params storage.ImportLicensesParams) (storage.ImportLicensesResult, error)
+	ExportLicenses(ctx context.Context) ([]storage.ExportedLicense, error)
 }
 
 func NewServer(service licenseService, logger *slog.Logger, managementAPIKeys map[string]struct{}, requestTimeout time.Duration) *Server {
@@ -256,6 +258,8 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /management/api-keys", s.requireManagementKey(http.HandlerFunc(s.handleCreateAPIKey)))
 	mux.Handle("POST /management/api-keys/{id}/revoke", s.requireManagementKey(http.HandlerFunc(s.handleRevokeAPIKey)))
 	mux.Handle("GET /management/licenses", s.requireManagementKey(http.HandlerFunc(s.handleListLicenses)))
+	mux.Handle("GET /management/licenses/export", s.requireManagementKey(http.HandlerFunc(s.handleExportLicenses)))
+	mux.Handle("POST /management/licenses/import", s.requireManagementKey(http.HandlerFunc(s.handleImportLicenses)))
 	mux.Handle("GET /management/licenses/{id}", s.requireManagementKey(http.HandlerFunc(s.handleGetLicense)))
 	mux.Handle("PATCH /management/licenses/{id}", s.requireManagementKey(http.HandlerFunc(s.handleUpdateLicense)))
 	mux.Handle("DELETE /management/licenses/{id}/activations/{activationID}", s.requireManagementKey(http.HandlerFunc(s.handleRemoveActivation)))
@@ -558,13 +562,20 @@ func writeRawJSON(w http.ResponseWriter, status int, body []byte) {
 }
 
 func decodeJSON(r *http.Request, dst any) error {
+	return decodeJSONWithLimit(r, dst, maxBodyBytes, false)
+}
+
+// decodeJSONWithLimit is decodeJSON with a body size cap other than maxBodyBytes. With useNumber, numbers
+// inside free-form values (map[string]any, []any) decode as json.Number instead of float64, so integers
+// beyond 2^53, such as order IDs, are stored exactly as sent.
+func decodeJSONWithLimit(r *http.Request, dst any, maxBytes int, useNumber bool) error {
 	defer r.Body.Close()
 
 	if err := requireJSONContentType(r.Header.Get("Content-Type")); err != nil {
 		return err
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+	body, err := io.ReadAll(io.LimitReader(r.Body, int64(maxBytes)+1))
 	if err != nil {
 		return fmt.Errorf("read request body: %w", err)
 	}
@@ -573,12 +584,15 @@ func decodeJSON(r *http.Request, dst any) error {
 		return fmt.Errorf("request body is required")
 	}
 
-	if len(body) > maxBodyBytes {
-		return fmt.Errorf("request body exceeds %d bytes", maxBodyBytes)
+	if len(body) > maxBytes {
+		return fmt.Errorf("request body exceeds %d bytes", maxBytes)
 	}
 
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
+	if useNumber {
+		decoder.UseNumber()
+	}
 
 	if err := decoder.Decode(dst); err != nil {
 		if errors.Is(err, io.EOF) {

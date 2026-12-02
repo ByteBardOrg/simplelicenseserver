@@ -1,6 +1,6 @@
 # Simple License Server API
 
-Current API version: `0.5.0`
+Current API version: `0.6.0`
 
 This repository contains the Go API, the bundled management UI, and the documentation website for Simple License Server.
 
@@ -18,6 +18,8 @@ License API:
 Management API:
 
 - `GET /management/licenses`
+- `GET /management/licenses/export`
+- `POST /management/licenses/import` (`?dry_run=true` to check without writing)
 - `GET /management/licenses/{id}`
 - `PATCH /management/licenses/{id}`
 - `DELETE /management/licenses/{id}/activations/{activationID}`
@@ -42,6 +44,36 @@ Management API:
 - `GET /management/offline/public-keys`
 
 `POST /api/v1/generate` supports idempotency via the `Idempotency-Key` request header.
+
+### Importing and exporting licenses
+
+`GET /management/licenses/export` downloads every license with its active devices as one JSON file. `POST /management/licenses/import` takes the same file, so licenses can move between servers or come in from another provider:
+
+```json
+{
+  "licenses": [
+    {
+      "license_key": "38B1460A-5104-4067-A91D-77B872934D51",
+      "slug": "pro",
+      "max_activations": 3,
+      "expires_at": null,
+      "created_at": "2024-05-03T12:44:12Z",
+      "metadata": { "email": "jane@example.com", "order_id": "1234567" },
+      "activations": [{ "fingerprint": "device-id" }]
+    }
+  ]
+}
+```
+
+Only `license_key` and `slug` are required. Keys are stored exactly as given, so customers keep their existing keys. `max_activations` and `attributes` default to the slug's; a missing `expires_at` means the license never expires. `status` may be `inactive`, `active`, `expired` or `revoked`: `revoked` imports a revoked license, `expired` requires an `expires_at` in the past, and the others take their status from the devices (active with devices, inactive without). Any other value rejects that license. Listed `activations` are imported as active devices. Numbers in metadata and attributes are kept exactly, including integers too large for a float.
+
+- The slug must already exist.
+- Keys that already exist are skipped and listed, so re-running an import is safe.
+- If any license is invalid, nothing is imported, and the response (422) lists up to 100 problems with their index in the file; `error_count` gives the total.
+- At most 10,000 licenses and 32 MB per request. The management UI splits larger files, such as a big export, into parts automatically. With the API, send larger files as several valid import documents; since existing keys are skipped, sending the parts one after another is safe.
+- Imports send no webhooks.
+
+The management UI's Import button also accepts a CSV such as a LemonSqueezy license key export. `key`, `activation_limit`, `created_at`, `expires_at` and `status` map onto the license (LemonSqueezy's `disabled` becomes revoked). A `fingerprints` column lists already-activated devices, several separated by `;`. Every other column, such as `email` or `order_id`, is saved as metadata. You choose the slug in the UI. `activation_limit` must be a whole number of at least 1, or blank to use the slug's seat count; other values are reported with their line in the file.
 
 ## Local development
 
